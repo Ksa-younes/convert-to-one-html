@@ -1,7 +1,0 @@
-{
-  "name": "Roya Nova Système",
-  "description": "Système de gestion interne Roya Nova.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
-
