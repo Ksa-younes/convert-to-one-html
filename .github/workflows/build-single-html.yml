@@ -18,15 +18,65 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Safety check (verify exact repo source)
+      - name: Safety check (make sure source exists)
         run: |
-          if [ ! -f package.json ]; then
-            echo "No package.json found — repository is already converted. Stopping safely."
+          if [ ! -f package.json ] || [ ! -f index.html ]; then
+            echo "Missing package.json or index.html — repository may already be converted. Stopping safely."
             exit 1
           fi
-          if [ ! -f index.html ] || [ ! -f src/main.tsx ]; then
-            echo "Missing index.html or src/main.tsx. Actual repo layout:"
-            find . -maxdepth 3 -not -path './.git/*' | sort
+
+      - name: Restore folder structure if repo was uploaded flat
+        run: |
+          move_if_flat() {
+            local src="$1"
+            local dst="$2"
+            if [ -f "$src" ] && [ ! -f "$dst" ]; then
+              mkdir -p "$(dirname "$dst")"
+              mv "$src" "$dst"
+              echo "Moved $src -> $dst"
+            fi
+          }
+
+          # Core entry files
+          move_if_flat "main.tsx" "src/main.tsx"
+          move_if_flat "App.tsx" "src/App.tsx"
+          move_if_flat "index.css" "src/index.css"
+
+          # Components
+          move_if_flat "PWAStatusBanner.tsx" "src/components/common/PWAStatusBanner.tsx"
+          move_if_flat "SecurityLockWall.tsx" "src/components/common/SecurityLockWall.tsx"
+          move_if_flat "TopBar.tsx" "src/components/layout/TopBar.tsx"
+          move_if_flat "ClientProfilesPage.tsx" "src/components/pages/ClientProfilesPage.tsx"
+          move_if_flat "CreditsPage.tsx" "src/components/pages/CreditsPage.tsx"
+          move_if_flat "LensCalculatorPage.tsx" "src/components/pages/LensCalculatorPage.tsx"
+          move_if_flat "PdfGeneratorPage.tsx" "src/components/pages/PdfGeneratorPage.tsx"
+          move_if_flat "SettingsPage.tsx" "src/components/pages/SettingsPage.tsx"
+
+          # Hooks, services, types, utils
+          move_if_flat "useOnlineStatus.ts" "src/hooks/useOnlineStatus.ts"
+          move_if_flat "usePWAInstall.ts" "src/hooks/usePWAInstall.ts"
+          move_if_flat "pwa.ts" "src/services/pwa.ts"
+          move_if_flat "storage.ts" "src/services/storage.ts"
+          move_if_flat "clientProfile.ts" "src/types/clientProfile.ts"
+          move_if_flat "credits.ts" "src/types/credits.ts"
+          move_if_flat "navigation.ts" "src/types/navigation.ts"
+          move_if_flat "pdfExport.ts" "src/utils/pdfExport.ts"
+
+          # Public assets
+          move_if_flat "apple-touch-icon.png" "public/apple-touch-icon.png"
+          move_if_flat "favicon.ico" "public/favicon.ico"
+          move_if_flat "favicon.png" "public/favicon.png"
+          move_if_flat "icon.jpeg" "public/icon.jpeg"
+          move_if_flat "icon.svg" "public/icon.svg"
+          move_if_flat "pwa-192x192.png" "public/pwa-192x192.png"
+          move_if_flat "pwa-512x512.png" "public/pwa-512x512.png"
+          move_if_flat "pwa-maskable-512x512.png" "public/pwa-maskable-512x512.png"
+          move_if_flat "robots.txt" "public/robots.txt"
+          move_if_flat "Screen_Shot_2026-10-22_at_19.56.56_a9d8842e.png" "public/assets/aistudio/Screen_Shot_2026-10-22_at_19.56.56_a9d8842e.png"
+
+          if [ ! -f src/main.tsx ]; then
+            echo "Still missing src/main.tsx after restore!"
+            find . -maxdepth 4 -not -path './.git/*' | sort
             exit 1
           fi
 
@@ -34,7 +84,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          # Removed cache: 'npm' because this repo uses bun.lock (no package-lock.json)
 
       - name: Strip AI Studio & dev waste before build
         run: |
@@ -56,49 +105,48 @@ jobs:
             html-minifier-terser \
             javascript-obfuscator
 
-      - name: Inline real public icons, fix entry path & strip online font links (temporary)
+      - name: Inline icons, fix entry path & strip online font links (temporary)
         run: |
-          node -e "
-            const fs = require('fs');
-            const path = require('path');
+          cat << 'EOF' > prepare-offline.cjs
+          const fs = require('fs');
 
-            let html = fs.readFileSync('index.html', 'utf8');
+          let html = fs.readFileSync('index.html', 'utf8');
 
-            // Inline every icon this repo actually references in index.html
-            const icons = [
-              { href: '/apple-touch-icon.png', file: 'public/apple-touch-icon.png', mime: 'image/png' },
-              { href: '/icon.jpeg',            file: 'public/icon.jpeg',            mime: 'image/jpeg' },
-              { href: '/pwa-192x192.png',      file: 'public/pwa-192x192.png',      mime: 'image/png' },
-              { href: '/icon.svg',             file: 'public/icon.svg',             mime: 'image/svg+xml' },
-              { href: '/favicon.ico',          file: 'public/favicon.ico',          mime: 'image/x-icon' },
-            ];
+          const icons = [
+            { href: '/apple-touch-icon.png', file: 'public/apple-touch-icon.png', mime: 'image/png' },
+            { href: '/icon.jpeg',            file: 'public/icon.jpeg',            mime: 'image/jpeg' },
+            { href: '/pwa-192x192.png',      file: 'public/pwa-192x192.png',      mime: 'image/png' },
+            { href: '/icon.svg',             file: 'public/icon.svg',             mime: 'image/svg+xml' },
+            { href: '/favicon.ico',          file: 'public/favicon.ico',          mime: 'image/x-icon' },
+          ];
 
-            for (const icon of icons) {
-              const escaped = icon.href.replace(/[.*+?^\${}()|[\]\\]/g, '\\\$&');
-              const re = new RegExp('href=[\"\']' + escaped + '[\"\']', 'g');
-              if (fs.existsSync(icon.file)) {
-                const b64 = fs.readFileSync(icon.file).toString('base64');
-                html = html.replace(re, 'href=\"data:' + icon.mime + ';base64,' + b64 + '\"');
-              } else {
-                html = html.replace(new RegExp('<link[^>]*' + escaped + '[^>]*>\\s*', 'gi'), '');
-              }
+          for (const icon of icons) {
+            const escaped = icon.href.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const hrefRe = new RegExp(`href=["']${escaped}["']`, 'g');
+            if (fs.existsSync(icon.file)) {
+              const b64 = fs.readFileSync(icon.file).toString('base64');
+              html = html.replace(hrefRe, `href="data:${icon.mime};base64,${b64}"`);
+            } else {
+              html = html.replace(new RegExp(`<link[^>]*${escaped}[^>]*>\\s*`, 'gi'), '');
             }
+          }
 
-            // Remove external Google Fonts links so offline startup never stalls
-            html = html.replace(/<link[^>]*fonts\.(?:googleapis|gstatic)\.com[^>]*>\s*/gi, '');
+          // Strip online Google Fonts links so offline startup never hangs
+          html = html.replace(/<link[^>]*fonts\.(?:googleapis|gstatic)\.com[^>]*>\s*/gi, '');
 
-            // Ensure relative entry path for Vite 8 + base: './'
-            html = html.replace(/src=[\"\']\/src\/main\.tsx[\"\']/g, 'src=\"./src/main.tsx\"');
+          // Ensure relative entry path for Vite 8 + base: './'
+          html = html.replace(/src=["']\/src\/main\.tsx["']/g, 'src="./src/main.tsx"');
 
-            fs.writeFileSync('index.html', html, 'utf8');
+          fs.writeFileSync('index.html', html, 'utf8');
 
-            // Also strip Google Fonts @import from src/index.css for offline safety
-            if (fs.existsSync('src/index.css')) {
-              let css = fs.readFileSync('src/index.css', 'utf8');
-              css = css.replace(/@import\s+url\([^)]*fonts\.googleapis\.com[^)]*\);\s*/gi, '');
-              fs.writeFileSync('src/index.css', css, 'utf8');
-            }
-          "
+          // Also strip Google Fonts @import from src/index.css
+          if (fs.existsSync('src/index.css')) {
+            let css = fs.readFileSync('src/index.css', 'utf8');
+            css = css.replace(/@import\s+url\([^)]*fonts\.googleapis\.com[^)]*\);\s*/gi, '');
+            fs.writeFileSync('src/index.css', css, 'utf8');
+          }
+          EOF
+          node prepare-offline.cjs
 
       - name: Create temporary single-file Vite config
         run: |
@@ -177,54 +225,55 @@ jobs:
           cp dist-singlefile/index.html out/index.html
           test -s out/index.html
 
-          node -e "
-            const fs = require('fs');
-            const JavaScriptObfuscator = require('javascript-obfuscator');
-            const { minify } = require('html-minifier-terser');
+          cat << 'EOF' > postprocess.cjs
+          const fs = require('fs');
+          const JavaScriptObfuscator = require('javascript-obfuscator');
+          const { minify } = require('html-minifier-terser');
 
-            (async () => {
-              let html = fs.readFileSync('out/index.html', 'utf8');
+          (async () => {
+            let html = fs.readFileSync('out/index.html', 'utf8');
 
-              html = html.replace(
-                /<script(?![^>]*type=[\"\'](?:application\/json|importmap)[\"\'])([^>]*)>([\s\S]*?)<\/script>/gi,
-                (match, attrs, code) => {
-                  const trimmed = code.trim();
-                  if (!trimmed || trimmed.length < 40) return match;
-                  try {
-                    const obf = JavaScriptObfuscator.obfuscate(trimmed, {
-                      compact: true,
-                      controlFlowFlattening: false,
-                      deadCodeInjection: false,
-                      stringArray: true,
-                      stringArrayRotate: true,
-                      stringArrayShuffle: true,
-                      stringArrayEncoding: ['rc4'],
-                      stringArrayThreshold: 0.9,
-                      identifierNamesGenerator: 'hexadecimal',
-                      renameGlobals: false,
-                      selfDefending: false,
-                      target: 'browser',
-                    }).getObfuscatedCode();
-                    return '<script' + attrs + '>' + obf + '</script>';
-                  } catch {
-                    return match;
-                  }
+            html = html.replace(
+              /<script(?![^>]*type=["'](?:application\/json|importmap)["'])([^>]*)>([\s\S]*?)<\/script>/gi,
+              (match, attrs, code) => {
+                const trimmed = code.trim();
+                if (!trimmed || trimmed.length < 40) return match;
+                try {
+                  const obf = JavaScriptObfuscator.obfuscate(trimmed, {
+                    compact: true,
+                    controlFlowFlattening: false,
+                    deadCodeInjection: false,
+                    stringArray: true,
+                    stringArrayRotate: true,
+                    stringArrayShuffle: true,
+                    stringArrayEncoding: ['rc4'],
+                    stringArrayThreshold: 0.9,
+                    identifierNamesGenerator: 'hexadecimal',
+                    renameGlobals: false,
+                    selfDefending: false,
+                    target: 'browser',
+                  }).getObfuscatedCode();
+                  return `<script${attrs}>${obf}</script>`;
+                } catch {
+                  return match;
                 }
-              );
+              }
+            );
 
-              html = await minify(html, {
-                collapseWhitespace: true,
-                removeComments: true,
-                removeRedundantAttributes: true,
-                removeScriptTypeAttributes: true,
-                removeStyleLinkTypeAttributes: true,
-                minifyCSS: true,
-                minifyJS: false,
-              });
+            html = await minify(html, {
+              collapseWhitespace: true,
+              removeComments: true,
+              removeRedundantAttributes: true,
+              removeScriptTypeAttributes: true,
+              removeStyleLinkTypeAttributes: true,
+              minifyCSS: true,
+              minifyJS: false,
+            });
 
-              fs.writeFileSync('out/index.html', html, 'utf8');
-            })();
-          "
+            fs.writeFileSync('out/index.html', html, 'utf8');
+          })();
+          EOF
+          node postprocess.cjs
           test -s out/index.html
 
       - name: Wipe repo except .git, index.html, and this workflow
