@@ -81,7 +81,6 @@ jobs:
             bun.lock \
             README.md
 
-          # Save output right next to the zip file's directory (repo root if zip is at root)
           ZIP_DIR="$(dirname "$ZIP_FILE")"
           echo "out_dir=$ZIP_DIR" >> "$GITHUB_OUTPUT"
 
@@ -92,11 +91,11 @@ jobs:
           const fs = require('fs');
           const path = require('path');
 
-          // 1. Clean index.html for standalone file:// usage + strip analytics/comments
+          // 1. Clean index.html safely (inspect each <script> tag individually)
           const htmlPath = path.join(process.cwd(), 'index.html');
           let html = fs.readFileSync(htmlPath, 'utf8');
 
-          // Strip all HTML comments
+          // Strip HTML comments
           html = html.replace(/<!--[\s\S]*?-->/g, '');
 
           // Remove <base href="/" /> (breaks local file:// resolution)
@@ -105,26 +104,46 @@ jobs:
           // Remove manifest links (do not exist in standalone single HTML)
           html = html.replace(/<link[^>]*rel=["']manifest["'][^>]*\/?>/gi, '');
 
-          // Remove Microsoft Clarity analytics script and unmask attribute
-          html = html.replace(/<script\b[^>]*>[\s\S]*?clarity\.ms[\s\S]*?<\/script>/gi, '');
+          // Remove Microsoft Clarity unmask attribute
           html = html.replace(/\s+data-clarity-unmask=["'][^"']*["']/gi, '');
 
-          // Remove dynamic manifest switcher script (/manifest-fr.json, /manifest.json)
-          html = html.replace(/<script\b[^>]*>[\s\S]*?manifest-fr\.json[\s\S]*?<\/script>/gi, '');
-
-          // Remove empty Google/AI Studio meta tags if any
+          // Remove AI Studio / generator meta tags if present
           html = html.replace(/<meta[^>]*name=["'](?:ai-studio|generator)["'][^>]*\/?>/gi, '');
+
+          // Safely remove ONLY the Clarity and manifest-switcher <script> blocks
+          html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (full, attrs, body) => {
+            if (body.includes('clarity.ms') || body.includes('manifest-fr.json')) {
+              return '';
+            }
+            return full;
+          });
 
           fs.writeFileSync(htmlPath, html, 'utf8');
 
-          // 2. Clean src/main.tsx (remove /sw.js registration which fails on file://)
+          // 2. Clean src/main.tsx using a real brace counter (never breaks on nested .then callbacks)
           const mainPath = path.join(process.cwd(), 'src', 'main.tsx');
           if (fs.existsSync(mainPath)) {
             let main = fs.readFileSync(mainPath, 'utf8');
-            main = main.replace(
-              /if\s*\(\s*['"]serviceWorker['"]\s+in\s+navigator\s*\)\s*\{[\s\S]*?\n\s*\}/m,
-              ''
-            );
+            const match = main.match(/if\s*\(\s*['"]serviceWorker['"]\s+in\s+navigator\s*\)\s*\{/);
+            if (match && match.index !== undefined) {
+              const startIdx = match.index;
+              const openBraceIdx = main.indexOf('{', startIdx);
+              let depth = 0;
+              let endIdx = -1;
+              for (let i = openBraceIdx; i < main.length; i++) {
+                if (main[i] === '{') depth++;
+                else if (main[i] === '}') {
+                  depth--;
+                  if (depth === 0) {
+                    endIdx = i + 1;
+                    break;
+                  }
+                }
+              }
+              if (endIdx !== -1) {
+                main = main.slice(0, startIdx) + main.slice(endIdx);
+              }
+            }
             fs.writeFileSync(mainPath, main, 'utf8');
           }
 
@@ -230,13 +249,12 @@ jobs:
             html = html.replace(/<link[^>]*rel=["']modulepreload["'][^>]*\/?>/gi, '');
             html = html.replace(/\s+crossorigin(?:=["'][^"']*["'])?/gi, '');
 
-            // Remove any leftover relative /assets or /manifest references
+            // Remove any leftover relative /manifest, /favicon, /sw references
             html = html.replace(/<link[^>]*href=["']\/(?:manifest|favicon|sw)[^"']*["'][^>]*\/?>/gi, '');
 
             // Obfuscate every inline <script> block safely
             const scriptRegex = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
             html = html.replace(scriptRegex, (fullMatch, attrs, code) => {
-              // Skip external scripts (keep Google Fonts / CDN if any)
               if (/\bsrc\s*=/i.test(attrs)) return fullMatch;
               const trimmed = code.trim();
               if (!trimmed) return '';
@@ -271,7 +289,6 @@ jobs:
                 }).getObfuscatedCode();
 
                 const safeCode = obfuscated.replace(/<\/script/gi, '<\\/script');
-                // Ensure inline script sits cleanly without extraneous attributes
                 const cleanAttrs = isModule ? ' type="module"' : '';
                 return `<script${cleanAttrs}>${safeCode}</script>`;
               } catch (err) {
